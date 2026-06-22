@@ -1,0 +1,134 @@
+1. 获取目标用户浏览历史
+   - 查询用户浏览过的物品列表
+2. 寻找相似用户
+   - 获取所有用户ID
+   - 计算目标用户与其他用户的相似度
+   - 选取相似度最高的前20个用户
+3. 生成推荐信息
+   - 遍历每个相似用户浏览过的信息
+   - 过滤掉目标用户已经浏览过的信息
+   - 累加相似度作为推荐分数
+4. 排序返回结果
+   - 按推荐分数降序排序
+   - 取前10个最高分的分类作为推荐结果
+相似度计算
+推荐分数：相似用户的相似度累加和
+核心思想：找到你与其他用户的共同点 比如A用户和B用户都喜欢看港剧，某一天B用户突然看了很多美剧，这个时候会给A用户推荐B用户看过的美剧
+与你兴趣相似的用户喜欢的东西，你可能也会喜欢
+
+
+外部使用方式
+// 准备数据
+String targetUserId = "123"; // 目标用户id
+List<Integer> targetUserItems = Arrays.asList(1, 2, 3); // 目标用户历史物品ID
+
+// 所有用户的物品id映射
+Map<String, List<Integer>> allUserItems = new HashMap<>();
+allUserItems.put("123", Arrays.asList(1, 2, 3));
+allUserItems.put("456", Arrays.asList(2, 3, 4));
+allUserItems.put("789", Arrays.asList(3, 4, 5));
+
+// 调用推荐算法
+List<GoodscategoryDto> recommendations = RecommendationUtils.userBasedCF(
+    targetUserId, // 目标用户id
+    targetUserItems, // 目标用户历史物品id
+    allUserItems, // 所以用户历史物品d映射
+    categoryId -> getCategoryById(categoryId), // 物品详情查询方法
+    10, // 返回推荐数量
+    false // 是否排除已浏览物品
+);
+
+// 一个控制器实际使用的调用方法
+
+package com.work.project.controller;
+import com.alibaba.fastjson.JSONObject;
+import com.github.yulichang.wrapper.MPJLambdaWrapper;
+import com.work.project.bean.*;
+import com.work.project.dto.*;
+import com.work.project.mapper.*;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+import jakarta.annotation.Resource;
+import java.util.*;
+import java.util.stream.Collectors;
+import com.work.project.util.algorithm.collaborative.RecommendationUtils;
+@Slf4j
+@RestController
+public class GoodsRecommendation1 {
+  @Resource
+  private GoodscategoryMapper goodscategoryMapper;
+  @Resource
+  private UserbrowsecateMapper userbrowsecateMapper;
+
+  @RequestMapping("type/v1/getRecoType")
+  public List<GoodscategoryDto> recommendtype(@RequestBody JSONObject jsonParam) {
+    String user_id = jsonParam.getString("uid");
+
+    // 1. 获取目标用户浏览历史
+    List<Integer> targetUserItems = getUserViewedCategoryIds(user_id);
+
+    // 2. 获取所有用户数据
+    Map<String, List<Integer>> allUserItems = getAllUserItems();
+
+    // 3. 使用推荐工具类
+    List<GoodscategoryDto> result = RecommendationUtils.userBasedCF(
+      user_id,
+      targetUserItems,
+      allUserItems,
+      this::getCategoryDtoById,
+      10
+    );
+
+    return result;
+  }
+
+  /**
+   * 获取所有用户-分类数据
+   */
+  private Map<String, List<Integer>> getAllUserItems() {
+    MPJLambdaWrapper<Userbrowsecate> wrapper = new MPJLambdaWrapper<>();
+    wrapper.select(Userbrowsecate::getUid, Userbrowsecate::getSub_id)
+      .isNotNull(Userbrowsecate::getSub_id);
+
+    List<Userbrowsecate> records = userbrowsecateMapper.selectList(wrapper);
+
+    return records.stream()
+      .collect(Collectors.groupingBy(
+        record -> record.getUid().toString(),
+        Collectors.mapping(
+          Userbrowsecate::getSub_id,
+          Collectors.toList()
+        )
+      ));
+  }
+
+  /**
+   * 获取用户浏览过的分类ID列表
+   */
+  private List<Integer> getUserViewedCategoryIds(String userId) {
+    MPJLambdaWrapper<Userbrowsecate> wrapper = new MPJLambdaWrapper<>();
+    wrapper.select(Userbrowsecate::getSub_id)
+      .isNotNull(Userbrowsecate::getSub_id)
+      .eq(Userbrowsecate::getUid, Integer.parseInt(userId));
+
+    List<Userbrowsecate> records = userbrowsecateMapper.selectList(wrapper);
+    return records.stream()
+      .map(Userbrowsecate::getSub_id)
+      .filter(Objects::nonNull)
+      .distinct()
+      .collect(Collectors.toList());
+  }
+
+  /**
+   * 根据ID获取分类DTO
+   */
+  private GoodscategoryDto getCategoryDtoById(Integer categoryId) {
+    MPJLambdaWrapper<Goodscategory> wrapper = new MPJLambdaWrapper<>();
+    wrapper.eq(Goodscategory::getId, categoryId);
+
+    List<GoodscategoryDto> records = goodscategoryMapper.selectJoinList(GoodscategoryDto.class, wrapper);
+    return records.isEmpty() ? null : records.get(0);
+  }
+}
